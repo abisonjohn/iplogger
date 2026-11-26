@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import type { HitKind, HitRecord, LinkRecord, LinkStats } from "./types";
 
-const dataDir = join(process.cwd(), "data");
+const dataDir = process.env.DATA_DIR || join(process.cwd(), "data");
 mkdirSync(dataDir, { recursive: true });
 
 const db = new DatabaseSync(join(dataDir, "iplogger.db"));
