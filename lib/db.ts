@@ -4,40 +4,50 @@ import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import type { HitKind, HitRecord, LinkRecord, LinkStats } from "./types";
 
-const dataDir = process.env.DATA_DIR || join(process.cwd(), "data");
-mkdirSync(dataDir, { recursive: true });
+let dbInstance: DatabaseSync | null = null;
 
-const db = new DatabaseSync(join(dataDir, "iplogger.db"));
+function getDb(): DatabaseSync {
+  if (dbInstance) return dbInstance;
 
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  CREATE TABLE IF NOT EXISTS links (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    code TEXT NOT NULL UNIQUE,
-    token TEXT NOT NULL UNIQUE,
-    destination_url TEXT NOT NULL,
-    title TEXT NOT NULL,
-    description TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-  CREATE TABLE IF NOT EXISTS hits (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    link_id INTEGER NOT NULL REFERENCES links(id),
-    ip TEXT NOT NULL,
-    user_agent TEXT NOT NULL,
-    referer TEXT,
-    country TEXT,
-    region TEXT,
-    city TEXT,
-    lat REAL,
-    lon REAL,
-    isp TEXT,
-    kind TEXT NOT NULL,
-    source TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-  CREATE INDEX IF NOT EXISTS hits_link_id_idx ON hits(link_id, created_at DESC);
-`);
+  const dataDir = process.env.DATA_DIR || join(process.cwd(), "data");
+  mkdirSync(dataDir, { recursive: true });
+
+  const db = new DatabaseSync(join(dataDir, "iplogger.db"));
+
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE,
+      token TEXT NOT NULL UNIQUE,
+      destination_url TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS hits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      link_id INTEGER NOT NULL REFERENCES links(id),
+      ip TEXT NOT NULL,
+      user_agent TEXT NOT NULL,
+      referer TEXT,
+      country TEXT,
+      region TEXT,
+      city TEXT,
+      lat REAL,
+      lon REAL,
+      isp TEXT,
+      kind TEXT NOT NULL,
+      source TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS hits_link_id_idx ON hits(link_id, created_at DESC);
+  `);
+
+  dbInstance = db;
+  return db;
+}
 
 function token(size: number): string {
   return randomBytes(size).toString("base64url").slice(0, size);
@@ -50,10 +60,12 @@ export function createLink(input: {
 }): LinkRecord {
   const code = token(8);
   const secret = token(22);
-  db.prepare(
-    `INSERT INTO links (code, token, destination_url, title, description)
+  getDb()
+    .prepare(
+      `INSERT INTO links (code, token, destination_url, title, description)
      VALUES (?, ?, ?, ?, ?)`,
-  ).run(code, secret, input.destination_url, input.title, input.description);
+    )
+    .run(code, secret, input.destination_url, input.title, input.description);
 
   const row = getLinkByCode(code);
   if (!row) throw new Error("Failed to create link");
@@ -61,7 +73,7 @@ export function createLink(input: {
 }
 
 export function getLinkByCode(code: string): LinkRecord | undefined {
-  return db
+  return getDb()
     .prepare("SELECT * FROM links WHERE code = ?")
     .get(code) as LinkRecord | undefined;
 }
@@ -70,7 +82,7 @@ export function getLinkByCodeAndToken(
   code: string,
   tokenValue: string,
 ): LinkRecord | undefined {
-  return db
+  return getDb()
     .prepare("SELECT * FROM links WHERE code = ? AND token = ?")
     .get(code, tokenValue) as LinkRecord | undefined;
 }
@@ -89,6 +101,7 @@ export function insertHit(input: {
   kind: HitKind;
   source: string;
 }): HitRecord {
+  const db = getDb();
   const result = db
     .prepare(
       `INSERT INTO hits (
@@ -116,7 +129,7 @@ export function insertHit(input: {
 }
 
 export function listHits(linkId: number, limit = 200): HitRecord[] {
-  return db
+  return getDb()
     .prepare(
       `SELECT * FROM hits WHERE link_id = ? ORDER BY id DESC LIMIT ?`,
     )
@@ -124,7 +137,7 @@ export function listHits(linkId: number, limit = 200): HitRecord[] {
 }
 
 export function getStats(linkId: number): LinkStats {
-  return db
+  return getDb()
     .prepare(
       `SELECT
         COUNT(*) AS total,
